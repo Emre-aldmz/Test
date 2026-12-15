@@ -1408,7 +1408,7 @@ class ConfigVlmVerification(Config):
 class ShelfGuardInputs(Inputs):
     inputImage: InputImage
     inputDetections: InputDetections
-    inputObjects: Optional[InputObjects]
+    inputObjects: Optional[InputObjects] = None
 
 
 class ShelfGuardConfigs(Configs):
