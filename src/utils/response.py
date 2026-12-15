@@ -1,15 +1,17 @@
-
 from sdks.novavision.src.helper.package import PackageHelper
-from components.Package.src.models.PackageModel import PackageModel, PackageConfigs, ConfigExecutor, PackageOutputs, PackageResponse, PackageExecutor, OutputImage
+from capsules.ShelfGuard.src.models.PackageModel import (
+    PackageModel, PackageConfigs, ConfigExecutor, ShelfGuardExecutor, ShelfGuardResponse, ShelfGuardOutputs,
+    OutputImage, OutputDetections, OutputAlarms, OutputROI,
+)
 
 
 def build_response(context):
-    outputImage = OutputImage(value=context.image)
-    Outputs = PackageOutputs(outputImage=outputImage)
-    packageResponse = PackageResponse(outputs=Outputs)
-    packageExecutor = PackageExecutor(value=packageResponse)
-    executor = ConfigExecutor(value=packageExecutor)
-    packageConfigs = PackageConfigs(executor=executor)
-    package = PackageHelper(packageModel=PackageModel, packageConfigs=packageConfigs)
-    packageModel = package.build_model(context)
-    return packageModel
+    outputs = ShelfGuardOutputs(
+        outputImage=OutputImage(value=context.image),
+        outputDetections=OutputDetections(value=context.detections),
+        outputAlarms=OutputAlarms(value=context.alarms),
+        outputROI=OutputROI(value=context.output_roi),
+    )
+    executor = ConfigExecutor(value=ShelfGuardExecutor(value=ShelfGuardResponse(outputs=outputs)))
+    package = PackageHelper(packageModel=PackageModel, packageConfigs=PackageConfigs(executor=executor))
+    return package.build_model(context)

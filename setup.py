@@ -1,14 +1,14 @@
 import setuptools
 
 setuptools.setup(
-    name="package",
+    name="shelfguard",
     version="0.0.1",
     author="DigiNova",
     author_email='info@diginova.com.tr',
-    description="Package",
+    description="ShelfGuard-VLM: two-stage (pose + VLM) shoplifting detection capsule",
     url='https://github.com/novavision-ai/package',
     license='MIT',
-    install_requires=['sdk', 'opencv-python-headless'],
+    install_requires=['sdk', 'numpy', 'opencv-python-headless', 'requests', 'torch', 'transformers'],
 
     classifiers=[
         "Programming Language :: Python :: 3",
@@ -18,13 +18,9 @@ setuptools.setup(
 
     packages=[
         'novavision.package',
-        'novavision.package.classes',
-        'novavision.package.configs',
-        'novavision.package.dataloaders',
         'novavision.package.executors',
         'novavision.package.models',
         'novavision.package.utils',
-        'novavision.package.weights'
     ],
     package_dir={'novavision.package': 'src'},
     python_requires=">=3.6"
