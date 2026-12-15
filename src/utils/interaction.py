@@ -116,8 +116,10 @@ class InteractionEngine:
             if tid is None:
                 continue
             tr = self.tracks.get(tid)
-            if tr is None:
-                tr = self.tracks[tid] = TrackState(trackerID=tid, first_seen=t, last_seen=t)
+            if tr is None or self._jumped(tr, t, person):
+                # new person, or the same ID now belongs to someone else (ID switch / looped video)
+                tr = self.tracks[tid] = TrackState(trackerID=tid, first_seen=t, last_seen=t,
+                                                   last_candidate=tr.last_candidate if tr else -1e9)
             tr.last_seen = t
             self._update_track(tr, t, person, products, bags, baskets, use_products, shelf, checkout, exit_)
 
@@ -135,6 +137,20 @@ class InteractionEngine:
         self._forget(t)
         return enriched, candidates
 
+    @staticmethod
+    def _jumped(tr: TrackState, t: float, person: dict) -> bool:
+        """Body box moved further than a person can walk since the last sample."""
+        box = bbox_xyxy(person)
+        last = tr.samples[-1] if tr.samples else None
+        if not box or not last or not last.box:
+            return False
+        dt = max(t - last.t, 1e-3)
+        h = max(box[3] - box[1], last.box[3] - last.box[1], 1.0)
+        dx = (box[0] + box[2] - last.box[0] - last.box[2]) / 2.0
+        dy = (box[1] + box[3] - last.box[1] - last.box[3]) / 2.0
+        size = abs((box[3] - box[1]) - (last.box[3] - last.box[1])) / h
+        return (np.hypot(dx, dy) / h > 0.5 + 1.5 * dt) or size > 0.35
+
     def _update_track(self, tr, t, person, products, bags, baskets, use_products, shelf, checkout, exit_):
         kps = person.get("keyPoints") or []
         box = bbox_xyxy(person)
@@ -150,16 +166,18 @@ class InteractionEngine:
             prev = tr.hand_state[hand]
             if w is None:
                 continue
-            in_shelf = any(z.touches(w, r) for z in shelf)
-            in_checkout = any(z.touches(w, r) for z in checkout)
+            # Zones are drawn by hand and usually border the walking area, so the wrist itself must be
+            # inside them; the hand radius is only used for objects and body regions.
+            in_shelf = any(z.touches(w) for z in shelf)
+            in_checkout = any(z.touches(w) for z in checkout)
             in_basket = any(circle_hits_box(w, r, b) for b in baskets if b)
             on_product = any(circle_hits_box(w, r, b) for b in products if b)
             in_conceal = any(fn(w) for fn in regions)
             if in_shelf:
-                zones.update(z.uid for z in shelf if z.touches(w, r))
+                zones.update(z.uid for z in shelf if z.touches(w))
                 flags["shelf"] = 1.0
             if in_checkout:
-                zones.update(z.uid for z in checkout if z.touches(w, r))
+                zones.update(z.uid for z in checkout if z.touches(w))
                 flags["checkout"] = 1.0
 
             # "took" time: hand left the shelf (no product detector) or touched a product.
