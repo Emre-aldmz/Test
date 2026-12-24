@@ -46,6 +46,7 @@ class Candidate:
     phases: List[Phase]
     summary: str
     box: Optional[Tuple[float, float, float, float]]
+    area: Optional[Tuple[float, float, float, float]] = None     # camera area in a grid image, as fractions
 
 
 @dataclass

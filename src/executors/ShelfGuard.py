@@ -82,10 +82,7 @@ class ShelfGuard(Capsule):
         enriched, candidates = rt.engine.update(t, persons, self.input_objects,
                                                 zones["shelf"], zones["checkout"], zones["exit"])
         rt.buffer.push(t, frame.value, enriched, rt.kp_conf)
-        rt.events.add(candidates)
-        self.alarms = rt.events.step(t, rt.buffer)
-        for p in enriched:
-            p["eventState"] = rt.events.state_of(p["trackerID"])
+        self.alarms, shown, banners = rt.follower.step(t, frame.value, enriched, candidates, zones, rt.buffer)
 
         rt.frames += 1
         rt.candidates += len(candidates)
@@ -93,7 +90,7 @@ class ShelfGuard(Capsule):
         for a in self.alarms:
             a["imgUID"] = frame.uID
             rt.log("info", f"Event {a['eventID'][:8]} track {a['trackerID']}: {a['decision']} "
-                           f"({a['confidence']:.2f}, vlm={a['verifiedByVlm']}, notify={a['notify']})")
+                           f"({a['confidence']:.2f}, vlm={a['verifiedByVlm']}, notify={a['notify']}) {a['reason'][:120]}")
         if t - rt.zone_cache.get("logged", 0) > SUMMARY_EVERY:
             rt.zone_cache["logged"] = t
             rt.log("info", f"{rt.frames} frames, {len(rt.engine.tracks)} tracks, "
@@ -101,8 +98,7 @@ class ShelfGuard(Capsule):
 
         all_zones = zones["shelf"] + zones["checkout"] + zones["exit"]
         if rt.draw_overlay:
-            shown = {tid: a for tid, (_, a) in rt.events.last_alarm.items()}
-            frame.value = overlay.draw(frame.value, all_zones, enriched, shown, rt.kp_conf)
+            frame.value = overlay.draw(frame.value, all_zones, enriched, shown, rt.kp_conf, banners)
         self.image = Image.set_frame(img=frame, package_uID=self.uID, redis_db=self.redis_db)
         self.detections = enriched
         self.output_roi = self._roi(all_zones)

@@ -13,7 +13,10 @@ from sdks.novavision.src.helper.package import PackageHelper
 
 from capsules.ShelfGuard.src.utils.interaction import InteractionEngine, InteractionSettings, rule_based_score
 from capsules.ShelfGuard.src.utils.temporal import OnnxTemporalScorer
-from capsules.ShelfGuard.src.utils.clip import FrameBuffer
+from capsules.ShelfGuard.src.utils.clip import FrameBuffer, MAX_WIDTH, MAX_WIDTH_GRID
+from capsules.ShelfGuard.src.utils.follow import PeopleFollower
+from capsules.ShelfGuard.src.utils.identity import CameraGrid, IdentityLinker
+from capsules.ShelfGuard.src.utils.journey import JourneyManager
 from capsules.ShelfGuard.src.utils.events import EventManager, EventSettings
 from capsules.ShelfGuard.src.utils.vlm import VlmWorker, ServerBackend, LocalBackend
 
@@ -47,7 +50,9 @@ class Runtime:
         self.engine = InteractionEngine(settings, self._scorer(p, settings))
 
         pre, post = float(p("configClipPreSeconds", 1.0)), float(p("configClipPostSeconds", 1.0))
-        self.buffer = FrameBuffer(seconds=settings.window_size + pre + post + 2.0)
+        layout = p("configCameraLayout", "Single")
+        self.buffer = FrameBuffer(seconds=settings.window_size + pre + post + 2.0,
+                                  max_width=MAX_WIDTH if layout == "Single" else MAX_WIDTH_GRID)
 
         vlm_enabled = p("configVlmVerification", "Disable") == "Enable"
         anonymize = None
@@ -73,6 +78,14 @@ class Runtime:
                 timeout=float(p("configVlmTimeout", 5.0)),
                 log=self.log,
             )
+        # People are followed across cameras; with the "unpaid exit" rule their suspicion goes with them.
+        memory, unpaid_rule = float(p("configPersonMemory", 60.0)), p("configAlarmRule", "Immediate") == "UnpaidExit"
+        grid, linker, journeys = CameraGrid(layout), None, None
+        if unpaid_rule or layout != "Single":
+            linker = IdentityLinker(grid, memory, float(p("configAppearanceThreshold", 0.8)), self.kp_conf)
+        if unpaid_rule:
+            journeys = JourneyManager(memory, self.events.s.observation, language)
+        self.follower = PeopleFollower(self.events, grid, linker, journeys)
         self.draw_overlay = bool(p("configDrawOverlay", True))
         self.zone_cache = {}
         self.frames = 0

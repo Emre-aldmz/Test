@@ -46,6 +46,7 @@ class ShelfGuardPerson(TrackedPerson):
     handState: Optional[str] = None
     suspicionScore: Optional[float] = None
     eventState: Optional[str] = None
+    cameraID: Optional[int] = None
 
 
 class InteractionStep(Model):
@@ -159,14 +160,16 @@ class OutputDetections(Output):
                     "zones": ["string"],
                     "handState": "string",
                     "suspicionScore": "float",
-                    "eventState": "string"
+                    "eventState": "string",
+                    "cameraID": "int"
                 }
             ],
             "outputNotes": [
                 "Input pose detections are passed through and enriched with stage-1 state.",
                 "zones: zone names the person's wrists are currently in (shelf / checkout / exit).",
                 "handState: idle | inShelf | withProduct | inConcealment.",
-                "eventState: normal | candidate | verifying | alarm."
+                "eventState: normal | candidate | verifying | suspect | alarm.",
+                "With several cameras or the unpaid-exit rule, trackerID is the person ID kept across cameras and cameraID (from 1) is the view."
             ]
         }
 
@@ -215,6 +218,7 @@ class OutputAlarms(Output):
                 "One entry per stage-1 candidate once its VLM verification finishes (asynchronous, a few frames later).",
                 "Decisions not selected in 'Alarm Decisions' or below 'Alarm Confidence' get notify=false.",
                 "When VLM Verification is disabled, every candidate is emitted as decision='suspicious', verifiedByVlm=false, reason=structuralSummary.",
+                "With Alarm Rule 'On Exit Without Checkout', concealment events get notify=false; a second entry with notify=true follows if the person leaves unpaid.",
                 "In Observation mode every entry has notify=false (shadow / field-validation mode).",
                 "reason is the VLM justification, e.g. 'Kişi raftan aldığı ürünü ceket iç cebine yerleştirdi'."
             ]
@@ -1402,6 +1406,123 @@ class ConfigVlmVerification(Config):
 
 
 # =====================================================================================
+# Config params - Several cameras and the checkout rule
+# =====================================================================================
+
+class CameraLayoutSingle(Config):
+    name: Literal["cameraLayoutSingle"] = "cameraLayoutSingle"
+    value: Literal["Single"] = "Single"
+    type: Literal["string"] = "string"
+    field: Literal["option"] = "option"
+
+    class Config:
+        title = "Single Camera"
+
+
+class CameraLayoutGrid1x2(Config):
+    name: Literal["cameraLayoutGrid1x2"] = "cameraLayoutGrid1x2"
+    value: Literal["Grid1x2"] = "Grid1x2"
+    type: Literal["string"] = "string"
+    field: Literal["option"] = "option"
+
+    class Config:
+        title = "2 Cameras (Side by Side)"
+
+
+class CameraLayoutGrid2x2(Config):
+    name: Literal["cameraLayoutGrid2x2"] = "cameraLayoutGrid2x2"
+    value: Literal["Grid2x2"] = "Grid2x2"
+    type: Literal["string"] = "string"
+    field: Literal["option"] = "option"
+
+    class Config:
+        title = "4 Cameras (2 x 2)"
+
+
+class ConfigCameraLayout(Config):
+    """
+        How many equal camera views the input image is made of. With more than one view, a person who
+        walks from one camera to another keeps the same ID (matched by clothing colour).
+    """
+    name: Literal["configCameraLayout"] = "configCameraLayout"
+    value: Union[CameraLayoutSingle, CameraLayoutGrid1x2, CameraLayoutGrid2x2]
+    type: Literal["object"] = "object"
+    field: Literal["dropdownlist"] = "dropdownlist"
+    restart: Literal[True] = True
+
+    class Config:
+        title = "Camera Layout"
+        json_schema_extra = {"shortDescription": "Camera Views in the Image"}
+
+
+class AlarmRuleImmediate(Config):
+    name: Literal["alarmRuleImmediate"] = "alarmRuleImmediate"
+    value: Literal["Immediate"] = "Immediate"
+    type: Literal["string"] = "string"
+    field: Literal["option"] = "option"
+
+    class Config:
+        title = "Immediately"
+
+
+class AlarmRuleUnpaidExit(Config):
+    name: Literal["alarmRuleUnpaidExit"] = "alarmRuleUnpaidExit"
+    value: Literal["UnpaidExit"] = "UnpaidExit"
+    type: Literal["string"] = "string"
+    field: Literal["option"] = "option"
+
+    class Config:
+        title = "On Exit Without Checkout"
+
+
+class ConfigAlarmRule(Config):
+    """
+        'Immediately' notifies when a concealment is found. 'On Exit Without Checkout' only marks the person
+        as a suspect and notifies when that person reaches the Exit Zone without having been in the Checkout Zone.
+    """
+    name: Literal["configAlarmRule"] = "configAlarmRule"
+    value: Union[AlarmRuleImmediate, AlarmRuleUnpaidExit]
+    type: Literal["object"] = "object"
+    field: Literal["dropdownlist"] = "dropdownlist"
+    restart: Literal[True] = True
+
+    class Config:
+        title = "Alarm Rule"
+        json_schema_extra = {"shortDescription": "When to Raise the Alarm"}
+
+
+class ConfigPersonMemory(Config):
+    """
+        Seconds a person who is out of view is remembered and can be recognised again.
+    """
+    name: Literal["configPersonMemory"] = "configPersonMemory"
+    value: float = Field(default=60.0, ge=1.0, le=600.0)
+    type: Literal["number"] = "number"
+    field: Literal["textInput"] = "textInput"
+    placeHolder: Literal["[1.0, 600.0]"] = "[1.0, 600.0]"
+
+    class Config:
+        title = "Person Memory (s)"
+        json_schema_extra = {"shortDescription": "Remember Lost People"}
+
+
+class ConfigAppearanceThreshold(Config):
+    """
+        Minimum clothing similarity to treat a new track as a known person. Lower values join more tracks
+        but can mix up people who are dressed alike.
+    """
+    name: Literal["configAppearanceThreshold"] = "configAppearanceThreshold"
+    value: float = Field(default=0.8, ge=0.0, le=1.0)
+    type: Literal["number"] = "number"
+    field: Literal["textInput"] = "textInput"
+    placeHolder: Literal["[0.0, 1.0]"] = "[0.0, 1.0]"
+
+    class Config:
+        title = "Appearance Threshold"
+        json_schema_extra = {"shortDescription": "Min Clothing Similarity"}
+
+
+# =====================================================================================
 # Executor: ShelfGuard
 # =====================================================================================
 
@@ -1416,6 +1537,11 @@ class ShelfGuardConfigs(Configs):
     configShelfZone: ConfigShelfZone
     configCheckoutZone: ConfigCheckoutZone
     configExitZone: ConfigExitZone
+    # Several cameras and the checkout rule
+    configCameraLayout: ConfigCameraLayout
+    configAlarmRule: ConfigAlarmRule
+    configPersonMemory: ConfigPersonMemory
+    configAppearanceThreshold: ConfigAppearanceThreshold
     configConcealmentRegions: ConfigConcealmentRegions
     # Stage 1 - interaction + temporal classifier
     configProductClasses: ConfigProductClasses

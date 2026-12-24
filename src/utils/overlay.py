@@ -9,11 +9,11 @@ from .geometry import WRISTS
 
 ZONE_COLORS = {"shelf": (255, 180, 0), "checkout": (0, 200, 0), "exit": (0, 0, 255)}
 STATE_COLORS = {"idle": (200, 200, 200), "inShelf": (255, 180, 0), "withProduct": (0, 215, 255), "inConcealment": (0, 0, 255)}
-EVENT_COLORS = {"normal": (0, 200, 0), "candidate": (0, 215, 255), "verifying": (0, 140, 255), "alarm": (0, 0, 255)}
+EVENT_COLORS = {"normal": (0, 200, 0), "candidate": (0, 215, 255), "verifying": (0, 140, 255), "suspect": (0, 100, 255), "alarm": (0, 0, 255)}
 SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12), (11, 13), (13, 15), (12, 14), (14, 16)]
 
 
-def draw(image: np.ndarray, zones, persons, alarms_by_track, kp_conf: float) -> np.ndarray:
+def draw(image: np.ndarray, zones, persons, alarms_by_track, kp_conf: float, banners=()) -> np.ndarray:
     out = image.copy()
     scale = max(1.0, out.shape[1] / 1280.0)
     th = max(1, int(2 * scale))
@@ -43,6 +43,10 @@ def draw(image: np.ndarray, zones, persons, alarms_by_track, kp_conf: float) -> 
             _label(out, label, (x1, max(0, y1 - 6)), color, scale)
             if alarm and alarm.get("reason"):
                 _label(out, _ascii(alarm["reason"])[:70], (x1, y2 + int(18 * scale)), color, scale * 0.8)
+    # Alarms of people who have already left the picture.
+    for i, alarm in enumerate(banners):
+        _label(out, _ascii(f"ALARM - ID {alarm['trackerID']}: {alarm['reason']}")[:90],
+               (int(10 * scale), int((30 + 34 * i) * scale)), EVENT_COLORS["alarm"], scale * 1.3)
     return out
 
 

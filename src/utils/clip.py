@@ -13,6 +13,7 @@ import cv2
 from .geometry import face_box, bbox_xyxy
 
 MAX_WIDTH = 640          # frames are stored downscaled; VLMs work at low resolution anyway
+MAX_WIDTH_GRID = 960     # several cameras in one frame: each one gets only a part of the width
 MAX_FRAMES = 600         # hard memory cap (P-18), ~20 s at 30 fps
 
 
@@ -26,13 +27,14 @@ class BufferedFrame:
 
 
 class FrameBuffer:
-    def __init__(self, seconds: float):
+    def __init__(self, seconds: float, max_width: int = MAX_WIDTH):
         self.seconds = seconds
+        self.max_width = max_width
         self.frames: deque = deque(maxlen=MAX_FRAMES)
 
     def push(self, t: float, image: np.ndarray, persons: List[dict], kp_conf: float):
         h, w = image.shape[:2]
-        scale = min(1.0, MAX_WIDTH / float(w))
+        scale = min(1.0, self.max_width / float(w))
         small = cv2.resize(image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else image.copy()
         faces, boxes = [], {}
         for p in persons:
@@ -74,8 +76,12 @@ def anonymize(image: np.ndarray, faces, method: str, strength: float) -> np.ndar
 
 
 def render_clip(frames: List[BufferedFrame], tracker_id: int, anonymize_cfg: Optional[Tuple[str, float]],
-                highlight: bool) -> List[Tuple[float, np.ndarray]]:
-    """Returns [(t, image)] ready for the VLM. Copies, never mutates the buffer."""
+                highlight: bool, area: Optional[Tuple[float, float, float, float]] = None
+                ) -> List[Tuple[float, np.ndarray]]:
+    """
+    Returns [(t, image)] ready for the VLM. Copies, never mutates the buffer.
+    area: part of a grid image (fractions) that belongs to the suspect's camera; the rest is cut off.
+    """
     out = []
     for f in frames:
         img = f.image.copy()
@@ -84,5 +90,8 @@ def render_clip(frames: List[BufferedFrame], tracker_id: int, anonymize_cfg: Opt
         if highlight and tracker_id in f.boxes:
             x1, y1, x2, y2 = (int(v) for v in f.boxes[tracker_id])
             cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 2)
+        if area:
+            h, w = img.shape[:2]
+            img = img[int(area[1] * h):int(area[3] * h), int(area[0] * w):int(area[2] * w)]
         out.append((f.t, img))
     return out

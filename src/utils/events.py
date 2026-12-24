@@ -68,7 +68,7 @@ class EventManager:
                     alarms.append(self._alarm(c, {"error": "no frames in buffer"}, t))
                     del self.pending[eid]
                     continue
-                clip = render_clip(frames, c.trackerID, self.s.anonymize, self.s.highlight)
+                clip = render_clip(frames, c.trackerID, self.s.anonymize, self.s.highlight, c.area)
                 p.frame_keys = [f"{c.eventID}:{i}" for i in range(len(clip))]
                 if self.worker.submit(eid, clip, c.summary):
                     p.submitted_at = t
