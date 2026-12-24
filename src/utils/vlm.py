@@ -316,11 +316,10 @@ class VlmWorker:
             self.error = f"VLM backend failed to start: {e}"
             self.log("error", self.error)
         self.ready.set()
+        waiting: List[tuple] = []
         while True:
-            event_id, frames, summary, queued_at = self.jobs.get()
+            event_id, frames, summary, queued_at = self._next_job(waiting)
             deadline = queued_at + self.timeout
-            if time.time() >= deadline:
-                continue    # EventManager already reported it as unverified; do not waste the model on it
             started = time.time()
             result = self._verify(frames, summary, deadline)
             result["latencyMs"] = round((time.time() - queued_at) * 1000.0, 1)
@@ -330,12 +329,33 @@ class VlmWorker:
                 while len(self.results) > self.MAX_RESULTS:
                     self.results.pop(next(iter(self.results)))
 
+    def _next_job(self, waiting: List[tuple]) -> tuple:
+        """
+        Newest job first. If the model is slower than the events, oldest-first would start every job
+        just before its deadline and finish none. Expired jobs are dropped: EventManager has already
+        reported them as unverified.
+        """
+        while True:
+            if not waiting:
+                waiting.append(self.jobs.get())
+            while True:
+                try:
+                    waiting.append(self.jobs.get_nowait())
+                except queue.Empty:
+                    break
+            now = time.time()
+            waiting[:] = [job for job in waiting if now < job[3] + self.timeout][-self.QUEUE_SIZE:]
+            if waiting:
+                return waiting.pop()
+
     def _verify(self, frames, summary, deadline: float) -> Dict:
         if self.backend is None:
             return {"error": self.error or "VLM backend not loaded"}
         try:
             result, per_frame = self._check_basket(frames, deadline)
         except Exception as e:
+            if time.time() >= deadline - 0.1:
+                return {"error": "not verified: VLM time budget used up", "busy": True}
             self.log("warning", f"VLM request failed: {type(e).__name__}: {e}")
             return {"error": f"{type(e).__name__}: {e}"}
         # A basket clears the event. Otherwise the alarm stays; the full judgement can only

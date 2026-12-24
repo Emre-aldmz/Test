@@ -24,6 +24,9 @@ class FakeBackend:
         self.answers, self.judgement, self.delay, self.judged = list(answers), judgement, delay, False
 
     def ask(self, image, question, timeout):
+        if self.delay > timeout:            # like requests: gives up at the time limit
+            time.sleep(timeout)
+            raise RuntimeError("Read timed out")
         time.sleep(self.delay)
         return self.answers.pop(0)
 
@@ -75,8 +78,29 @@ def test_expired_job_is_skipped():
     for eid in ("a", "b", "c"):
         worker.submit(eid, frames, "")
     time.sleep(1.0)
-    assert worker.pop_result("a")["decision"] == "suspicious"
-    assert worker.pop_result("c") is None and len(backend.answers) >= 3     # "c" never reached the model
+    results = [worker.pop_result(eid) for eid in ("a", "b", "c")]
+    assert any(r and r.get("decision") == "suspicious" for r in results)
+    assert any(r is None for r in results)      # one expired in the queue and never reached the model
+
+
+def test_slow_model_keeps_verifying_under_load():
+    """Events arrive 3x faster than the model answers: a steady share must still be verified."""
+    worker = VlmWorker(lambda: FakeBackend(["No"] * 500, delay=0.05), "tr", True, "", 0.3, lambda level, msg: None)
+    frames = [(0.0, np.zeros((36, 64, 3), np.uint8))] * 3
+    ids = [str(i) for i in range(60)]
+    for eid in ids:
+        worker.submit(eid, frames, "")
+        time.sleep(0.05)
+    late = [r for r in (worker.pop_result(eid) for eid in ids[30:]) if r]
+    assert sum("decision" in r for r in late) >= 5
+    assert all(r.get("busy") for r in late if "error" in r)
+
+
+def test_time_limit_is_busy_not_broken():
+    result = verify(FakeBackend(["No"] * 3, delay=1.0), timeout=0.2)
+    assert result.get("busy") and notify_for(result) is False
+    backend = FakeBackend([])       # pop from an empty list: an immediate failure
+    assert notify_for(verify(backend)) is True
 
 
 def notify_for(result):
