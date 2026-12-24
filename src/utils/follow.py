@@ -9,6 +9,8 @@ from .events import EventManager
 from .identity import CameraGrid, IdentityLinker
 from .journey import JourneyManager
 
+NOT_VERIFIED_YET = {"error": "not verified yet", "busy": True}
+
 
 class PeopleFollower:
     """Without a linker it only runs the event manager and keeps the tracker IDs."""
@@ -47,7 +49,7 @@ class PeopleFollower:
             c.area = self.grid.rect(cell)
             self.person_of[c.eventID] = pid
             if self.journeys:
-                self.journeys.add_candidate(c.eventID, pid, t)
+                self.journeys.add_candidate(self.events.record(c, NOT_VERIFIED_YET, t), pid, t)
         self.events.add(candidates)
 
         alarms = self.events.step(t, buffer)

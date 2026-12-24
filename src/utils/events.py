@@ -98,6 +98,11 @@ class EventManager:
         return "normal"
 
     def _alarm(self, c: Candidate, result: Optional[dict], t: float, frame_keys=None) -> dict:
+        alarm = self.record(c, result, t, frame_keys)
+        self.last_alarm[c.trackerID] = (t, alarm)
+        return alarm
+
+    def record(self, c: Candidate, result: Optional[dict], t: float, frame_keys=None) -> dict:
         verified = bool(result) and "error" not in result
         if verified:
             decision, conf, reason = result["decision"], result["confidence"], result["reason"]
@@ -114,7 +119,7 @@ class EventManager:
                 notify = False
         if self.s.observation:
             notify = False
-        alarm = {
+        return {
             "eventID": c.eventID,
             "trackerID": c.trackerID,
             "decision": decision,
@@ -136,5 +141,3 @@ class EventManager:
                 "left": c.box[0], "top": c.box[1], "width": c.box[2] - c.box[0], "height": c.box[3] - c.box[1]},
             "clipFrameKeys": frame_keys or [],
         }
-        self.last_alarm[c.trackerID] = (t, alarm)
-        return alarm

@@ -1,6 +1,7 @@
 """
     "Left without paying" rule. A concealment event only marks the person as a suspect; the alarm is
-    raised when the suspect reaches the exit without having been at the checkout. No SDK imports.
+    raised when the suspect reaches the exit without having been at the checkout. It does not wait for
+    the VLM: an event that is still being verified counts as suspicion. No SDK imports.
 """
 
 import uuid
@@ -16,7 +17,7 @@ REASONS = {
 @dataclass
 class Journey:
     last_seen: float
-    pending: Set[str] = field(default_factory=set)      # events still being verified
+    pending: Dict[str, dict] = field(default_factory=dict)      # eventID -> record, still being verified
     suspect: Optional[dict] = None                      # last event that was not cleared
     marked_at: float = -1e9                             # time of the last concealment
     checkout_since: Optional[float] = None
@@ -49,21 +50,24 @@ class JourneyManager:
         if a is None:
             return
         b = self._get(kept, t)
-        b.pending |= a.pending
+        b.pending.update(a.pending)
         b.suspect = a.suspect or b.suspect
         b.marked_at, b.paid_at = max(a.marked_at, b.marked_at), max(a.paid_at, b.paid_at)
         b.exited = a.exited or b.exited
+        if a.alarm and b.alarm is None:
+            b.alarm, b.alarm_at = a.alarm, a.alarm_at
 
-    def add_candidate(self, event_id: str, pid: int, t: float):
+    def add_candidate(self, record: dict, pid: int, t: float):
+        """record: the event as known before verification."""
         j = self._get(pid, t)
-        j.pending.add(event_id)
+        j.pending[record["eventID"]] = record
         j.marked_at = t
 
     def resolve(self, alarm: dict, t: float):
         """An event finished verification: keep it as a record, mark the person unless it was cleared."""
         alarm["notify"] = False
         j = self._get(alarm["trackerID"], t)
-        j.pending.discard(alarm["eventID"])
+        j.pending.pop(alarm["eventID"], None)
         if alarm["decision"] != "normal":
             j.suspect = dict(alarm)
 
@@ -88,20 +92,21 @@ class JourneyManager:
         for pid, j in list(self.people.items()):
             # Hiding something after paying needs a new visit to the checkout.
             if j.suspect and j.paid_at > j.marked_at:
-                out.append(self._record(pid, j, "checkout", notify=False))
+                out.append(self._record(pid, j.suspect, "checkout", notify=False))
                 j.suspect = None
-            elif j.suspect and j.exited and not j.pending and j.alarm is None:
-                j.alarm = self._record(pid, j, "unpaid", notify=not self.observation)
+            elif j.exited and j.alarm is None and j.paid_at <= j.marked_at and (j.suspect or j.pending):
+                event = j.suspect or list(j.pending.values())[-1]
+                j.alarm = self._record(pid, event, "unpaid", notify=not self.observation)
                 j.alarm_at = t
                 out.append(j.alarm)
             if not j.pending and t - j.last_seen > (self.ALARM_DISPLAY if j.exited else self.memory):
                 del self.people[pid]
         return out
 
-    def _record(self, pid: int, j: Journey, kind: str, notify: bool) -> dict:
-        rec = dict(j.suspect)
+    def _record(self, pid: int, event: dict, kind: str, notify: bool) -> dict:
+        rec = dict(event)
         rec.update(eventID=str(uuid.uuid4()), trackerID=pid, notify=notify, language=self.language,
-                   reason=(REASONS[kind][self.language] + str(j.suspect.get("reason") or ""))[:400])
+                   reason=(REASONS[kind][self.language] + str(event.get("reason") or ""))[:400])
         return rec
 
     def exited(self) -> List[int]:

@@ -144,18 +144,37 @@ def verdict(decision):
     return {"decision": decision, "confidence": 1.0, "reason": "r", "evidenceStart": None, "evidenceEnd": None}
 
 
-def test_alarm_waits_for_a_late_vlm_answer():
-    for decision, expected in (("normal", 0), ("suspicious", 1)):
+def test_alarm_at_the_door_does_not_wait_for_the_vlm():
+    for decision in ("normal", "suspicious"):
         vlm = SlowVlm()
         w = World(vlm)
         w.walk(1, SHELF_WALK, RED, conceal_at=5)
         w.walk(9, TO_EXIT, RED)
-        w.empty(1.0)
-        assert not w.notified()
+        assert len(w.notified()) == 1 and not w.notified()[0]["verifiedByVlm"]
         vlm.answer = verdict(decision)
         w.empty(1.0)
-        assert len(w.notified()) == expected, decision
+        assert len(w.notified()) == 1                         # no second alarm
+        assert w.log[-1]["verifiedByVlm"] and w.log[-1]["decision"] == decision
         assert vlm.shape == (360, 320, 3)                     # only the suspect's camera is sent
+
+
+def test_vlm_clears_the_person_before_the_door():
+    vlm = SlowVlm()
+    w = World(vlm)
+    w.walk(1, SHELF_WALK, RED, conceal_at=5)
+    vlm.answer = verdict("normal")
+    w.empty(1.0)
+    w.walk(9, TO_EXIT, RED)
+    assert not w.notified()
+
+
+def test_checkout_visit_while_the_vlm_is_busy():
+    w = World(SlowVlm())
+    w.walk(1, SHELF_WALK, RED, conceal_at=5)
+    w.walk(9, [780] * 15 + TO_EXIT, RED)
+    w.empty(6.0)
+    assert not w.notified()
+    assert any(a["reason"].startswith("Şüpheli kişi kasaya uğradı") for a in w.log)
 
 
 def test_unverified_suspect_still_alarms_on_exit():
