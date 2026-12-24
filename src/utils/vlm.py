@@ -1,6 +1,8 @@
 """
     Stage 2: VLM verification.
-      - prompt building and robust JSON parsing
+      - basket check: one yes/no question per frame; small models answer it far more
+        reliably than the full judgement
+      - prompt building and robust JSON parsing for the full judgement
       - ServerBackend : OpenAI-compatible endpoint (e.g. vLLM)
       - LocalBackend  : Hugging Face Transformers model loaded in-process
       - VlmWorker     : single background thread, so run() never blocks
@@ -29,6 +31,17 @@ SYSTEM_PROMPT = (
     '{"decision": "theft | suspicious | normal", "confidence": 0.0-1.0, '
     '"evidence_start": seconds, "evidence_end": seconds, "reason": "one short sentence"}'
 )
+
+BASKET_QUESTION = "Is the person carrying a shopping basket? Answer yes or no."
+BASKET_FRAMES = 3        # frames asked per clip; the majority decides
+JUDGE_MARGIN = 1.5       # the full judgement runs only if this multiple of its estimated time is left
+
+BASKET_REASON = {
+    True: {"tr": "Kişi alışveriş sepeti taşıyor ({yes}/{n} kare).",
+           "en": "The person is carrying a shopping basket ({yes}/{n} frames)."},
+    False: {"tr": "Ürün alındı ama alışveriş sepeti görülmedi ({no}/{n} kare).",
+            "en": "A product was taken but no shopping basket is visible ({no}/{n} frames)."},
+}
 
 LANGUAGE_HINT = {
     "tr": "Write the reason in Turkish.",
@@ -82,6 +95,30 @@ def parse_answer(text: str) -> Dict:
     }
 
 
+def parse_yes_no(text: str) -> Optional[bool]:
+    """First yes/no word of the answer; None if there is none."""
+    match = re.search(r"\b(yes|no)\b", (text or "").lower())
+    return None if match is None else match.group(1) == "yes"
+
+
+def basket_result(answers: List[Optional[bool]], language: str) -> Dict:
+    """Majority vote. A tie keeps the alarm; no usable answer is an error (P-20)."""
+    valid = [a for a in answers if a is not None]
+    if not valid:
+        raise ValueError("the model gave no yes/no answer to the basket question")
+    yes, n = sum(valid), len(valid)
+    basket = yes > n / 2
+    template = BASKET_REASON[basket]["en" if language == "en" else "tr"]
+    return {
+        "decision": "normal" if basket else "suspicious",
+        "confidence": max(yes, n - yes) / n,
+        "evidenceStart": None,
+        "evidenceEnd": None,
+        "reason": template.format(yes=yes, no=n - yes, n=n),
+        "parsed": True,
+    }
+
+
 def _jpeg_b64(img: np.ndarray) -> str:
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if not ok:
@@ -103,6 +140,18 @@ class ServerBackend:
             self.headers["Authorization"] = f"Bearer {api_key}"
         self.max_tokens = max_tokens
         self.temperature = temperature
+
+    def ask(self, image: np.ndarray, question: str, timeout: float) -> str:
+        body = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_jpeg_b64(image)}"}},
+                {"type": "text", "text": question}]}],
+            "max_tokens": 16, "temperature": 0.0,
+        }
+        r = self.requests.post(self.url, json=body, headers=self.headers, timeout=timeout)
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
 
     def _chat(self, content, timeout: float) -> str:
         body = {
@@ -186,6 +235,16 @@ class LocalBackend:
         new_tokens = out[:, inputs["input_ids"].shape[1]:]
         return self.processor.batch_decode(new_tokens, skip_special_tokens=True)[0]
 
+    def ask(self, image: np.ndarray, question: str, timeout: float) -> str:
+        from PIL import Image as PILImage
+        if self.is_video_llava:
+            text = f"USER: <image>\n{question} ASSISTANT:"
+        else:
+            messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": question}]}]
+            text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        rgb = PILImage.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+        return self._generate(self.processor(text=[text], images=[rgb], return_tensors="pt"))
+
     def generate(self, images: List[np.ndarray], prompt: str, timeout: float) -> str:
         from PIL import Image as PILImage
         rgb = [cv2.cvtColor(i, cv2.COLOR_BGR2RGB) for i in images]
@@ -267,17 +326,44 @@ class VlmWorker:
     def _verify(self, frames, summary) -> Dict:
         if self.backend is None:
             return {"error": self.error or "VLM backend not loaded"}
-        t0 = frames[0][0]
-        prompt = build_prompt([t - t0 for t, _ in frames], self.language,
-                              summary if self.use_summary else None, self.extra_prompt)
         try:
-            text = self.backend.generate([img for _, img in frames], prompt, self.timeout)
-            answer = parse_answer(text)
-            if self.language == "en-tr" and answer["reason"]:
-                answer["reason"] = self.backend.translate(answer["reason"], self.timeout)
-            if not answer["parsed"]:
-                self.log("warning", "VLM answer was not valid JSON; decision taken from free text.")
-            return answer
+            deadline = time.time() + self.timeout
+            result, per_frame = self._check_basket(frames, deadline)
         except Exception as e:
             self.log("warning", f"VLM request failed: {type(e).__name__}: {e}")
             return {"error": f"{type(e).__name__}: {e}"}
+        # A basket clears the event. Otherwise the alarm stays; the full judgement can only
+        # raise it to "theft" or add a reason, and is skipped when the model is too slow for it.
+        remaining = deadline - time.time()
+        if result["decision"] == "normal" or per_frame * len(frames) * JUDGE_MARGIN > remaining:
+            return result
+        try:
+            answer = self._judge(frames, summary, deadline)
+        except Exception as e:
+            self.log("warning", f"VLM judgement failed, basket check result kept: {type(e).__name__}: {e}")
+            return result
+        return answer if answer["parsed"] and answer["decision"] != "normal" else result
+
+    def _check_basket(self, frames, deadline: float) -> Tuple[Dict, float]:
+        """Returns (result, seconds per frame)."""
+        idx = np.linspace(0, len(frames) - 1, min(BASKET_FRAMES, len(frames))).round().astype(int)
+        started, answers = time.time(), []
+        for i in idx:
+            answers.append(parse_yes_no(self.backend.ask(frames[i][1], BASKET_QUESTION, _left(deadline))))
+        return basket_result(answers, self.language), (time.time() - started) / len(idx)
+
+    def _judge(self, frames, summary, deadline: float) -> Dict:
+        t0 = frames[0][0]
+        prompt = build_prompt([t - t0 for t, _ in frames], self.language,
+                              summary if self.use_summary else None, self.extra_prompt)
+        answer = parse_answer(self.backend.generate([img for _, img in frames], prompt, _left(deadline)))
+        if self.language == "en-tr" and answer["reason"]:
+            answer["reason"] = self.backend.translate(answer["reason"], _left(deadline))
+        return answer
+
+
+def _left(deadline: float) -> float:
+    left = deadline - time.time()
+    if left <= 0:
+        raise TimeoutError("VLM time budget used up")
+    return left

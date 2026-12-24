@@ -5,7 +5,7 @@ Two-stage shoplifting detection capsule for NovaVision (course prototype).
 ## 1. Overview
 
 - **Stage 1 (pose rules / temporal model):** each tracked person's wrists are mapped to the drawn shelf, checkout and exit zones and to body concealment regions (waist, chest, personal bag). The sequence *hand in shelf → hand with product → hand in concealment area* is scored over a sliding window. Windows above the threshold become candidate events.
-- **Stage 2 (VLM):** a short clip around each candidate is cut from a rolling buffer, faces are blurred, and the frames are sent to a Vision-Language Model. The model returns a decision (`theft | suspicious | normal`), a confidence and a one-sentence reason. This runs in a background thread, so the video flow is never blocked; alarms appear a few frames later.
+- **Stage 2 (VLM):** a short clip around each candidate is cut from a rolling buffer, faces are blurred, and the frames are sent to a Vision-Language Model. The model is first asked, on up to 3 frames, whether the person carries a shopping basket. If most answers are yes, the event is `normal`. Otherwise the alarm stays (`suspicious`), and if enough of the VLM timeout is left the model also judges the whole clip, which can raise the decision to `theft` and add a reason but cannot clear the alarm. **Limitation:** a person who carries a basket and still hides a product is reported as `normal`. This runs in a background thread, so the video flow is never blocked; alarms appear a few frames later.
 
 Flow: `VideoFeed → Yolo (Pose) → ObjectTracking → ShelfGuard → VideoView`. Optionally a second `Yolo (Detection)` for products, bags and baskets can be connected to **Objects**.
 
