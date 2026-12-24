@@ -73,7 +73,7 @@ class EventManager:
                 if self.worker.submit(eid, clip, c.summary):
                     p.submitted_at = t
                 else:
-                    alarms.append(self._alarm(c, {"error": "VLM queue full"}, t))
+                    alarms.append(self._alarm(c, {"error": "not verified: VLM queue full", "busy": True}, t))
                     del self.pending[eid]
                 continue
 
@@ -82,7 +82,7 @@ class EventManager:
                 alarms.append(self._alarm(c, result, t, p.frame_keys))
                 del self.pending[eid]
             elif t - p.submitted_at > self.s.vlm_timeout:
-                alarms.append(self._alarm(c, {"error": f"VLM timeout ({self.s.vlm_timeout:.0f}s)"}, t, p.frame_keys))
+                alarms.append(self._alarm(c, {"error": f"not verified: VLM timeout ({self.s.vlm_timeout:.0f}s)", "busy": True}, t, p.frame_keys))
                 del self.pending[eid]
         for tid, (at, _) in list(self.last_alarm.items()):
             if t - at > ALARM_DISPLAY_SECONDS:
@@ -105,10 +105,13 @@ class EventManager:
             ev_e = c.start + result["evidenceEnd"] - self.s.pre if result.get("evidenceEnd") is not None else c.end
             notify = decision in self.s.alarm_decisions and decision != "normal" and conf >= self.s.alarm_confidence
         else:
-            # stage-1 only, or the VLM failed: never lose the event
+            # stage-1 only, or the VLM failed: never lose the event. If the VLM was only too busy,
+            # the event is recorded as unverified but does not notify (it could be a false alarm).
             decision, conf, ev_s, ev_e = "suspicious", c.score, c.start, c.end
             reason = c.summary if not result else f"{c.summary} [{result['error']}]"
             notify = True if not self.s.vlm_enabled else "suspicious" in self.s.alarm_decisions
+            if result and result.get("busy"):
+                notify = False
         if self.s.observation:
             notify = False
         alarm = {

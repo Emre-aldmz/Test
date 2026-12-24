@@ -11,6 +11,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.utils.events import EventManager, EventSettings
+from src.utils.interaction import Candidate
 from src.utils.vlm import VlmWorker, parse_yes_no
 
 THEFT = '{"decision": "theft", "confidence": 0.9, "reason": "hidden in jacket"}'
@@ -35,7 +37,8 @@ class FakeBackend:
 def verify(backend, timeout=5.0, language="tr"):
     worker = VlmWorker(lambda: backend, language, True, "", timeout, lambda level, msg: None)
     worker.ready.wait(2)
-    return worker._verify([(i * 0.5, np.zeros((36, 64, 3), np.uint8)) for i in range(4)], "summary")
+    return worker._verify([(i * 0.5, np.zeros((36, 64, 3), np.uint8)) for i in range(4)], "summary",
+                          time.time() + timeout)
 
 
 def test_parse_yes_no():
@@ -63,6 +66,28 @@ def test_slow_model_skips_judgement():
 def test_unusable_answers_are_an_error():
     assert "error" in verify(FakeBackend(["maybe"] * 3))
     assert verify(FakeBackend(["maybe", "yes", "no"]))["decision"] == "suspicious"   # tie
+
+
+def test_expired_job_is_skipped():
+    backend = FakeBackend(["No"] * 9, delay=0.1)
+    worker = VlmWorker(lambda: backend, "tr", True, "", 0.35, lambda level, msg: None)
+    frames = [(0.0, np.zeros((36, 64, 3), np.uint8))] * 3
+    for eid in ("a", "b", "c"):
+        worker.submit(eid, frames, "")
+    time.sleep(1.0)
+    assert worker.pop_result("a")["decision"] == "suspicious"
+    assert worker.pop_result("c") is None and len(backend.answers) >= 3     # "c" never reached the model
+
+
+def notify_for(result):
+    settings = EventSettings(4, 1.0, 1.0, None, False, True, 60.0, ["theft", "suspicious"], 0.5, False, "tr")
+    cand = Candidate("e1", 1, 0.65, 0.0, 3.0, [], "summary", None)
+    return EventManager(settings)._alarm(cand, result, 5.0)["notify"]
+
+
+def test_busy_vlm_does_not_notify_but_broken_vlm_does():
+    assert notify_for({"error": "not verified: VLM timeout", "busy": True}) is False
+    assert notify_for({"error": "ConnectionError"}) is True
 
 
 if __name__ == "__main__":

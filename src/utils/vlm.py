@@ -34,6 +34,7 @@ SYSTEM_PROMPT = (
 
 BASKET_QUESTION = "Is the person carrying a shopping basket? Answer yes or no."
 BASKET_FRAMES = 3        # frames asked per clip; the majority decides
+CONNECT_TIMEOUT = 5.0    # seconds; an unreachable server must not look like a slow one
 JUDGE_MARGIN = 1.5       # the full judgement runs only if this multiple of its estimated time is left
 
 BASKET_REASON = {
@@ -149,7 +150,8 @@ class ServerBackend:
                 {"type": "text", "text": question}]}],
             "max_tokens": 16, "temperature": 0.0,
         }
-        r = self.requests.post(self.url, json=body, headers=self.headers, timeout=timeout)
+        r = self.requests.post(self.url, json=body, headers=self.headers,
+                               timeout=(min(CONNECT_TIMEOUT, timeout), timeout))
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"]
 
@@ -160,7 +162,8 @@ class ServerBackend:
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
         }
-        r = self.requests.post(self.url, json=body, headers=self.headers, timeout=timeout)
+        r = self.requests.post(self.url, json=body, headers=self.headers,
+                               timeout=(min(CONNECT_TIMEOUT, timeout), timeout))
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"]
 
@@ -175,7 +178,8 @@ class ServerBackend:
             "messages": [{"role": "user", "content": f"Translate to Turkish. Return only the translation:\n{text}"}],
             "max_tokens": self.max_tokens, "temperature": 0.0,
         }
-        r = self.requests.post(self.url, json=body, headers=self.headers, timeout=timeout)
+        r = self.requests.post(self.url, json=body, headers=self.headers,
+                               timeout=(min(CONNECT_TIMEOUT, timeout), timeout))
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"].strip()
 
@@ -314,8 +318,11 @@ class VlmWorker:
         self.ready.set()
         while True:
             event_id, frames, summary, queued_at = self.jobs.get()
+            deadline = queued_at + self.timeout
+            if time.time() >= deadline:
+                continue    # EventManager already reported it as unverified; do not waste the model on it
             started = time.time()
-            result = self._verify(frames, summary)
+            result = self._verify(frames, summary, deadline)
             result["latencyMs"] = round((time.time() - queued_at) * 1000.0, 1)
             result["processMs"] = round((time.time() - started) * 1000.0, 1)
             with self.lock:
@@ -323,11 +330,10 @@ class VlmWorker:
                 while len(self.results) > self.MAX_RESULTS:
                     self.results.pop(next(iter(self.results)))
 
-    def _verify(self, frames, summary) -> Dict:
+    def _verify(self, frames, summary, deadline: float) -> Dict:
         if self.backend is None:
             return {"error": self.error or "VLM backend not loaded"}
         try:
-            deadline = time.time() + self.timeout
             result, per_frame = self._check_basket(frames, deadline)
         except Exception as e:
             self.log("warning", f"VLM request failed: {type(e).__name__}: {e}")

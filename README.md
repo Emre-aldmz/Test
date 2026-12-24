@@ -49,7 +49,7 @@ Flow: `VideoFeed → Yolo (Pose) → ObjectTracking → ShelfGuard → VideoView
 - 2D pose cannot see depth: a hand in front of the body may look like a pocket. Camera angle matters; a side or high front view works best.
 - Without a product detector, every hand that leaves the shelf is assumed to hold a product.
 - ST-GCN / Transformer models must be ONNX (run with OpenCV DNN). Input contracts are documented in `src/utils/temporal.py`. TensorRT engines are not supported in this image.
-- **External service:** the Inference Server backend sends anonymised frames to the configured URL. A timeout applies; when it is reached, the event is reported as `suspicious` with the stage-1 score, so no event is lost.
+- **External service:** the Inference Server backend sends anonymised frames to the configured URL. A timeout applies; events the model could not reach in time are recorded as `suspicious` with the stage-1 score and the reason `not verified`, but do not notify. **Limitation:** while the model is busy, a real theft is only recorded, not notified. If the server is unreachable or returns an error, the event still notifies.
 - Local backend: the model is downloaded from Hugging Face to `/storage/ShelfGuard/hf` on first start (internet needed once). A GPU is strongly recommended. 4/8-bit quantization needs `bitsandbytes` and LoRA needs `peft`; neither is in the pytorch image (quantization falls back to fp16 with a warning, LoRA raises an error).
 - Memory is bounded: frame buffer ≤ 600 frames at ≤ 640 px width, ≤ 200 tracks, ≤ 32 pending events, one VLM thread.
 
